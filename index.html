@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QMS Liquidity Dashboard</title>
+<style>
+  :root{--bg:#0b0e1a;--card:#151a2e;--text:#e8eaf6;--muted:#8b93b8;--accent:#8b5cf6;--green:#34d399;--border:#232947}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px;max-width:960px;margin:0 auto}
+  h1{font-size:1.6rem;margin-bottom:4px}
+  .sub{color:var(--muted);margin-bottom:20px;font-size:.95rem}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-bottom:14px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px}
+  .label{color:var(--muted);font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px}
+  .value{font-size:1.5rem;font-weight:700}
+  .unit{font-size:.9rem;color:var(--muted);font-weight:400}
+  .row{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+  input{flex:1;min-width:260px;background:var(--card);border:1px solid var(--border);border-radius:10px;color:var(--text);padding:12px 14px;font-size:.95rem}
+  button{background:var(--accent);color:#fff;border:none;border-radius:10px;padding:12px 20px;font-size:.95rem;cursor:pointer;font-weight:600}
+  button:hover{opacity:.9}
+  .status{color:var(--muted);font-size:.85rem;margin-top:10px}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:6px}
+  a{color:var(--accent)}
+  footer{color:var(--muted);font-size:.85rem;margin-top:24px;text-align:center}
+</style>
+</head>
+<body>
+<h1>QMS Liquidity Dashboard</h1>
+<p class="sub">Live QWAP WQMS/USDC pool data from the QMS Testnet public RPC (chain ID 19480). Refreshes every 15 seconds.</p>
+
+<div class="grid">
+  <div class="card"><div class="label">QMS Price</div><div class="value" id="price">—</div></div>
+  <div class="card"><div class="label">Pool WQMS Reserve</div><div class="value" id="reserve0">—</div></div>
+  <div class="card"><div class="label">Pool USDC Reserve</div><div class="value" id="reserve1">—</div></div>
+  <div class="card"><div class="label">LP Total Supply</div><div class="value" id="supply">—</div></div>
+  <div class="card"><div class="label">Latest Block</div><div class="value" id="block">—</div></div>
+  <div class="card"><div class="label">Pool TVL (approx)</div><div class="value" id="tvl">—</div></div>
+</div>
+
+<div class="card" style="margin-bottom:14px">
+  <div class="label">Wallet Lookup</div>
+  <div class="row" style="margin:10px 0 0">
+    <input id="wallet" placeholder="0x… wallet address" value="0xc86688Ac87eECde601bC733C5622c62071B91376">
+    <button onclick="lookup()">Check Position</button>
+  </div>
+  <div class="grid" style="margin-top:14px">
+    <div><div class="label">QMS Balance</div><div class="value" id="wQms">—</div></div>
+    <div><div class="label">USDC Balance</div><div class="value" id="wUsdc">—</div></div>
+    <div><div class="label">LP Tokens</div><div class="value" id="wLp">—</div></div>
+    <div><div class="label">Pool Share</div><div class="value" id="wShare">—</div></div>
+    <div><div class="label">Position Value</div><div class="value" id="wValue">—</div></div>
+    <div><div class="label">Transactions Sent</div><div class="value" id="wNonce">—</div></div>
+  </div>
+  <p class="status" id="explorer"></p>
+</div>
+
+<p class="status"><span class="dot"></span><span id="updated">Loading…</span></p>
+<footer>Built for the QMS community · Data: <a href="https://testnet.qmsscan.io" target="_blank" rel="noopener">QMS Testnet Explorer</a> · Testnet only, no real value</footer>
+
+<script>
+const RPC = "https://rpc.testnet.qms.finance";
+const POOL = "0x4b27678442acd1c273dba99e250efdc6feebdb10"; // WQMS/USDC
+const USDC = "0xDd4D61DF875cc613E1372c78827a5F4C2741bf11";
+let pool = {r0:0, r1:0, supply:0, price:0};
+
+async function rpc(method, params){
+  const res = await fetch(RPC, {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({jsonrpc:"2.0", id:1, method, params})});
+  const json = await res.json();
+  if(json.error) throw new Error(json.error.message);
+  return json.result;
+}
+const call = (to,data) => rpc("eth_call",[{to,data},"latest"]);
+const word = (hex,i) => BigInt("0x"+hex.slice(2+i*64, 2+(i+1)*64));
+const fmt = (n,d=4) => Number(n).toLocaleString("en-US",{maximumFractionDigits:d});
+const padAddr = a => a.toLowerCase().replace("0x","").padStart(64,"0");
+
+async function refreshPool(){
+  try{
+    const [reserves, supply, block] = await Promise.all([
+      call(POOL,"0x0902f1ac"),          // getReserves()
+      call(POOL,"0x18160ddd"),          // totalSupply()
+      rpc("eth_blockNumber",[])
+    ]);
+    pool.r0 = Number(word(reserves,0)) / 1e18;   // WQMS, 18 decimals
+    pool.r1 = Number(word(reserves,1)) / 1e6;    // USDC, 6 decimals
+    pool.supply = Number(BigInt(supply)) / 1e18;
+    pool.price = pool.r0 > 0 ? pool.r1 / pool.r0 : 0;
+    document.getElementById("price").innerHTML = fmt(pool.price,6) + ' <span class="unit">USDC</span>';
+    document.getElementById("reserve0").innerHTML = fmt(pool.r0,2) + ' <span class="unit">WQMS</span>';
+    document.getElementById("reserve1").innerHTML = fmt(pool.r1,2) + ' <span class="unit">USDC</span>';
+    document.getElementById("supply").innerHTML = fmt(pool.supply,6) + ' <span class="unit">LP</span>';
+    document.getElementById("block").textContent = Number(BigInt(block)).toLocaleString("en-US");
+    document.getElementById("tvl").innerHTML = "$" + fmt(pool.r1*2,2);
+    document.getElementById("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+  }catch(e){
+    document.getElementById("updated").textContent = "RPC error: " + e.message;
+  }
+}
+
+async function lookup(){
+  const addr = document.getElementById("wallet").value.trim();
+  if(!/^0x[0-9a-fA-F]{40}$/.test(addr)){ alert("Enter a valid 0x wallet address"); return; }
+  try{
+    const [bal, usdc, lp, nonce] = await Promise.all([
+      rpc("eth_getBalance",[addr,"latest"]),
+      call(USDC,"0x70a08231"+padAddr(addr)),   // balanceOf(address)
+      call(POOL,"0x70a08231"+padAddr(addr)),
+      rpc("eth_getTransactionCount",[addr,"latest"])
+    ]);
+    const qms = Number(BigInt(bal))/1e18;
+    const usdcBal = Number(BigInt(usdc))/1e6;
+    const lpBal = Number(BigInt(lp))/1e18;
+    const share = pool.supply > 0 ? lpBal/pool.supply : 0;
+    const posValue = share * pool.r1 * 2;
+    document.getElementById("wQms").innerHTML = fmt(qms,4)+' <span class="unit">QMS</span>';
+    document.getElementById("wUsdc").innerHTML = fmt(usdcBal,4)+' <span class="unit">USDC</span>';
+    document.getElementById("wLp").innerHTML = fmt(lpBal,8)+' <span class="unit">LP</span>';
+    document.getElementById("wShare").textContent = fmt(share*100,6)+"%";
+    document.getElementById("wValue").textContent = "$"+fmt(posValue,4);
+    document.getElementById("wNonce").textContent = Number(BigInt(nonce)).toLocaleString("en-US");
+    document.getElementById("explorer").innerHTML =
+      'View on explorer: <a href="https://testnet.qmsscan.io/address/'+addr+'" target="_blank" rel="noopener">'+addr+'</a>';
+  }catch(e){ alert("Lookup failed: " + e.message); }
+}
+
+refreshPool().then(lookup);
+setInterval(refreshPool, 15000);
+</script>
+</body>
+</html>
